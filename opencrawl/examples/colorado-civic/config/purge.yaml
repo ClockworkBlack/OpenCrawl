@@ -1,0 +1,14 @@
+# Sources removed for cause, with the reason: a portal that turned out to belong to someone else, a channel that read
+# another source's records a second time. `opencrawl purge --sources` deletes each entry's records (overwritten, not
+# just unlinked), the research mentions that cited them, its cursors and its frontier rows. Entries stay listed as the
+# record of what was removed and why; a second run deletes nothing. Stop crawling the source too (enabled: false in
+# overrides.yaml or sources.yaml), or it comes back on the next run.
+#
+# - source: example-city:legistar
+#   reason: example.legistar.com is another city's council system with the same name
+#   date: 2026-01-15
+# - source: example-county:site
+#   channel: api            # only the records that came through this channel; the site's own pages stay
+#   reason: the county site's probe read the county's Legistar portal a second time
+#   date: 2026-01-15
+[]

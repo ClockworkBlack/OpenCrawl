@@ -3,6 +3,8 @@
 Project
   opencrawl init [DIR] [--example NAME]  create a project (config/, data/, state/, imports/) from the starter or an example
   opencrawl status                       targets, discovery coverage, crawl progress, database size
+  opencrawl summary [--since ISO] [--out FILE]   one Markdown page about a run (for a job summary or a log)
+  opencrawl coverage                     is the data filling? data/coverage.md + state/coverage.json, flags what shrank
   opencrawl window                       is now a good time to crawl? when's the next one?
 
 Discover and crawl
@@ -19,6 +21,10 @@ Discover and crawl
   opencrawl sponsors [--max-minutes M]   Legistar sponsor lists for stored ordinances/resolutions
   opencrawl tasks                        write data/manual_tasks.md (blocked hosts, captures, records requests)
   opencrawl blocked [--clear HOST]       list hosts that refused the crawler
+  opencrawl archive refused [--source ID] [--max-sources N] [--max-minutes M]
+                                         read sources that refuse the crawler from the Internet Archive's existing copies
+  opencrawl probe URL... [--out DIR] [--browser] [--accept TYPE] [--grep RE]
+                                         look at a site the way the crawler would (to build or fix an adapter)
 
 Screenshots and documents
   opencrawl ocr FILE... [--url U] [--source ID] [--kind K]     screenshots, scans and PDFs to text
@@ -45,7 +51,9 @@ Export and scheduling
 
 Security and privacy
   opencrawl doctor [--browser] [--ci]    check settings, secrets, permissions, library versions
-  opencrawl purge --subject ID | --expired [--days N]   erase one subject's data / apply privacy.retention_days
+  opencrawl purge --subject ID | --expired [--days N] | --sources [--dry-run]
+                                         erase one subject's data / apply privacy.retention_days / remove the sources
+                                         listed in config/purge.yaml
   opencrawl cache prune [--days N]       delete HTTP cache entries (full page copies) older than N days (default all)
   opencrawl vault keygen | encrypt IN OUT | decrypt IN OUT | pack OUT PATH... | unpack IN DEST
                                          AES-256-GCM files for data that leaves the machine (key: OPENCRAWL_DATA_KEY)
@@ -239,7 +247,7 @@ def cmd_run(cfg, args):
     yt = lambda s: str(s.get("endpoint") or "").startswith("youtube:")  # noqa: E731
     if not os.environ.get("YOUTUBE_API_KEY"):
         allsrc = [s for s in allsrc if not yt(s)]       # kept due until there is a key to list them with
-    srcs = due(allsrc, progress, cfg.get("cadence_days"), force=bool(args.force or args.full or args.source))
+    srcs = due(allsrc, progress, cfg.get("cadence_days"), force=bool(args.force or args.full or args.source), cache=cache)
     if os.environ.get("YOUTUBE_API_KEY") and not store.kv_get("youtube:keyed"):
         # first run with a key: list every channel once, even ones an earlier keyless run marked as crawled
         have = {s["id"] for s in srcs}
@@ -329,6 +337,55 @@ def _civic(cfg) -> None:
 
     elections.configure(cfg.get("civic"))
     civic_seed.configure(cfg.get("civic"))
+
+
+def cmd_archive(cfg, args):
+    from . import archive_sources
+
+    fetcher = config.make_fetcher(cfg)
+    store = config.make_store(cfg)
+    deadline = time.monotonic() + float(args.max_minutes or 20) * 60
+    fetcher.stop_at = deadline
+    try:
+        out = archive_sources.run(cfg, fetcher, store, _sources(cfg, args.source), deadline=deadline,
+                                  max_sources=args.max_sources)
+    finally:
+        store.close()
+    print(json.dumps(out, indent=1))
+
+
+def cmd_probe(cfg, args):
+    from . import probe
+
+    out = Path(args.out or (cfg["data_dir"] / "probe"))
+    rows = probe.probe(config.make_fetcher(cfg), args.urls, out, browser=args.browser, accept=args.accept or "",
+                       grep=args.grep or "")
+    print(f"{len(rows)} probed; files in {out}")
+
+
+def cmd_summary(cfg, args):
+    from . import summary
+
+    store = config.make_store(cfg) if Path(cfg.get("db_path") or Path(cfg["data_dir"]) / "crawl.db").exists() else None
+    try:
+        text = summary.build(config.ROOT, cfg["state_dir"], store, args.since, title=args.title)
+    finally:
+        if store is not None:
+            store.close()
+    if args.out:
+        Path(args.out).write_text(text, encoding="utf-8")
+    print(text)
+
+
+def cmd_coverage(cfg, args):
+    from . import coverage
+
+    store = config.make_store(cfg)
+    try:
+        out = coverage.run(cfg, store, targets.targets(config.ROOT), targets.all_sources(config.ROOT, cfg.get("limits")))
+    finally:
+        store.close()
+    print(json.dumps(out, indent=1))
 
 
 def cmd_derive(cfg, args):
@@ -680,13 +737,36 @@ def cmd_doctor(cfg, args):
     sys.exit(doctor.main(cfg, config.ROOT, browser=args.browser, ci=args.ci))
 
 
+def purge_sources(store, dry_run: bool = False) -> dict:
+    """Delete the records of the sources listed in config/purge.yaml (removed for cause: a portal that belongs to
+    someone else, a channel that read another source's records twice). Entries stay listed as the record of what was
+    removed and why; a second run deletes nothing."""
+    entries = targets.load_yaml(config.ROOT / "config" / "purge.yaml") or []
+    out = {}
+    for e in entries if isinstance(entries, list) else []:
+        sid = (e or {}).get("source")
+        if not sid:
+            continue
+        ch = (e or {}).get("channel")      # only what came through this channel (the source itself stays)
+        label = f"{sid} ({ch})" if ch else sid
+        where, params = ("source_id=? AND channel=?", (sid, ch)) if ch else ("source_id=?", (sid,))
+        n = store.db.execute(f"SELECT count(*) FROM records WHERE {where}", params).fetchone()[0]
+        if dry_run or not n:
+            out[label] = {"records": n, "deleted": False}
+            continue
+        out[label] = {**store.purge_source(sid, channel=ch), "deleted": True}
+    return out
+
+
 def cmd_purge(cfg, args):
     from . import privacy
 
-    if not args.subject and not args.expired:
-        sys.exit("purge: give --subject ID or --expired")
+    if not args.subject and not args.expired and not args.sources:
+        sys.exit("purge: give --subject ID, --expired or --sources")
     store = config.make_store(cfg)
     try:
+        if args.sources:
+            print(json.dumps(purge_sources(store, args.dry_run), indent=1))
         if args.subject:
             print(json.dumps(privacy.erase_subject(config.ROOT, store, args.subject), indent=1))
         if args.expired:
@@ -748,6 +828,14 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument("--limit", type=int, default=20)
     sub.add_parser("tasks")
     b = sub.add_parser("blocked"); b.add_argument("--clear")
+    ar = sub.add_parser("archive"); ar.add_argument("action", choices=["refused"]); ar.add_argument("--source")
+    ar.add_argument("--max-sources", type=int); ar.add_argument("--max-minutes", type=float)
+    sm = sub.add_parser("summary"); sm.add_argument("--since", help="the run's start (ISO); default: everything")
+    sm.add_argument("--title", default="Crawl run"); sm.add_argument("--out", help="also write the Markdown here")
+    sub.add_parser("coverage")
+    pr = sub.add_parser("probe"); pr.add_argument("urls", nargs="+"); pr.add_argument("--out")
+    pr.add_argument("--browser", action="store_true"); pr.add_argument("--accept", help="an Accept header (e.g. application/json)")
+    pr.add_argument("--grep", help="a regular expression: show where it occurs in the page, script or data file")
     o = sub.add_parser("ocr"); o.add_argument("files", nargs="+"); o.add_argument("--url")
     o.add_argument("--source", default="manual"); o.add_argument("--kind", default="ocr")
     c = sub.add_parser("capture"); c.add_argument("url"); c.add_argument("--source", default="capture")
@@ -785,6 +873,8 @@ def build_parser() -> argparse.ArgumentParser:
     dr = sub.add_parser("doctor"); dr.add_argument("--browser", action="store_true", help="also start the headless browser once")
     dr.add_argument("--ci", action="store_true", help="also the checks for a scheduled CI run (encryption key, guard)")
     pu = sub.add_parser("purge"); pu.add_argument("--subject"); pu.add_argument("--expired", action="store_true")
+    pu.add_argument("--sources", action="store_true", help="delete the sources listed in config/purge.yaml")
+    pu.add_argument("--dry-run", action="store_true")
     pu.add_argument("--days", type=float, help="--expired: override privacy.retention_days")
     ca = sub.add_parser("cache"); ca.add_argument("action", choices=["prune"]); ca.add_argument("--days", type=float)
     va = sub.add_parser("vault"); va.add_argument("action", choices=["keygen", "encrypt", "decrypt", "pack", "unpack"])
@@ -795,7 +885,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 COMMANDS = {"init": cmd_init, "window": cmd_window, "seed": cmd_seed, "status": cmd_status, "targets": cmd_targets,
             "discover": cmd_discover, "run": cmd_run, "delta": cmd_delta, "merge": cmd_merge, "search": cmd_search,
-            "tasks": cmd_tasks, "blocked": cmd_blocked, "ocr": cmd_ocr, "capture": cmd_capture, "screens": cmd_screens,
+            "tasks": cmd_tasks, "blocked": cmd_blocked, "archive": cmd_archive, "probe": cmd_probe, "summary": cmd_summary,
+            "coverage": cmd_coverage, "ocr": cmd_ocr, "capture": cmd_capture, "screens": cmd_screens,
             "posts": cmd_posts, "subjects": cmd_subjects, "packets": cmd_packets, "quarantine": cmd_quarantine, "export": cmd_export,
             "records": cmd_records, "derive": cmd_derive, "transcripts": cmd_transcripts, "finance": cmd_finance,
             "sponsors": cmd_sponsors, "profiles": cmd_profiles, "backfill": cmd_backfill, "doctor": cmd_doctor,

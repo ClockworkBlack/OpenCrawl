@@ -1,5 +1,6 @@
 """BoardDocs adapter against a local stub of a school board site: committees from the Public page, meetings
 and agendas from the POST endpoints, item permalinks, a minutes attachment that feeds the minutes deriver."""
+import datetime as dt
 import http.server
 import io
 import json
@@ -119,7 +120,10 @@ def test_boarddocs_records_and_minutes_votes(server, fetcher, tmp_path):
     assert bd.committees() == [{"id": "A1B2C3D4E5", "name": "Board of Education"}]
     assert bd.probe() == 2
     store = Store(tmp_path / "data")
-    src = {"id": "sd-testville:boarddocs", "url": public, "kind": "meeting", "target": "sd-testville", "max_items": 10}
+    # the October 2026 meeting counts as recent whatever day the test runs on (the lookback is counted from today)
+    lookback = (dt.date.today() - dt.date(2026, 10, 13)).days + 30
+    src = {"id": "sd-testville:boarddocs", "url": public, "kind": "meeting", "target": "sd-testville", "max_items": 10,
+           "meeting_lookback_days": lookback}
     ctx = channels.CrawlContext(frontier=store)
     recs = [r for r in channels.crawl(fetcher, src, {"channel": "api", "endpoint": "boarddocs:" + public}, {}, ctx=ctx)
             if not isinstance(r, channels.Checkpoint)]

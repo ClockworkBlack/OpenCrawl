@@ -4,7 +4,7 @@
 # defaults described in the starter config/settings.yaml.
 
 http:
-  user_agent: "OpenCrawl/1.0 (+https://github.com/your-org/your-repo)"   # point this at your repository
+  user_agent: "OpenCrawl/1.1 (+https://github.com/your-org/your-repo)"   # point this at your repository
   contact: ""                  # optional, added to the User-Agent: a project or role address, never a personal one
   min_interval_seconds: 3
   host_intervals:
@@ -15,6 +15,10 @@ http:
     news.google.com: 3
     en.wikipedia.org: 1
     query.wikidata.org: 2
+    web.archive.org: 4         # the Internet Archive: about 15 requests a minute (its capture index allows ~24)
+  host_retries:                # retries after a 429/503 per host (default: 3). The Internet Archive blocks an address
+    web.archive.org: 0         # for an hour when it keeps asking after a 429, so it gets none: the run stops asking
+  after_answer: []             # hosts whose spacing counts from the end of the previous answer (slow search APIs)
   api_endpoints:
     - query.wikidata.org/sparql
     - en.wikipedia.org/w/api.php
@@ -22,6 +26,7 @@ http:
     - api.open.fec.gov/v1
     - projects.propublica.org/nonprofits/api
     - api.opencorporates.com
+    - web.archive.org/cdx/search/cdx   # the Internet Archive's capture index (a documented public API)
   timeout_seconds: 30
   max_response_seconds: 300
   max_bytes: 25000000
@@ -106,6 +111,13 @@ openrecords:
   cooldown_days: 180
   follow_up_after_business_days: 5
   trusted_reply_domains: []    # a records portal a government replies from, besides the domain the request went to
+
+archive:                       # refused sources read from the Internet Archive's existing copies (`opencrawl archive refused`)
+  refused_sources: true
+  max_sources: 10
+  pages_per_source: 40
+  recent_days: 730
+  recheck_days: 30
 
 privacy:
   public_figures_only: false   # true: people are researched only with an office, public_role or title

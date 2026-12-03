@@ -7,7 +7,7 @@ Environment (set by .github/workflows/crawl.yml from github.* and vars.*; never 
   EVENT, SCHEDULE, NIGHTLY_CRON, WEEKLY_CRON, BACKFILL_CRON
   IN_JOB, IN_SOURCE, IN_TIER, IN_FORCE, IN_FULL, IN_RESEED
   CRAWL_SHARDS, CRAWL_MINUTES, SEED_MINUTES, RESEARCH_MINUTES, RESEARCH_NIGHTLY_MINUTES, FINANCE_MINUTES,
-  DERIVE_MINUTES, TRANSCRIPT_MINUTES, SPONSOR_MINUTES, YOUTUBE_MINUTES
+  DERIVE_MINUTES, TRANSCRIPT_MINUTES, SPONSOR_MINUTES, YOUTUBE_MINUTES, ARCHIVE_MINUTES
 """
 from __future__ import annotations
 
@@ -90,6 +90,7 @@ def plan(env=None, root: Path | None = None, now: dt.datetime | None = None) -> 
         "finance_minutes": int(bf["finance_minutes"]) if backfill_run else _int(env, "FINANCE_MINUTES", 15, 1, 300),
         "derive_minutes": _int(env, "DERIVE_MINUTES", 5, 1, 120), "transcript_minutes": _int(env, "TRANSCRIPT_MINUTES", 4, 0, 120),
         "sponsor_minutes": _int(env, "SPONSOR_MINUTES", 3, 0, 120), "youtube_minutes": _int(env, "YOUTUBE_MINUTES", 10, 0, 120),
+        "archive_minutes": _int(env, "ARCHIVE_MINUTES", 10, 0, 120),
         "backfill_why": str(bf["why"])[:200],
     }
 

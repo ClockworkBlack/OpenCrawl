@@ -7,6 +7,8 @@ An adapter is a module with
   probe(fetcher, src, client) -> int        how many items the API answers with (0 = not working); may raise
   crawl(fetcher, src, client, since, modified_since, ctx, limits) -> Iterator[Record | Checkpoint]
   shard_key(src) -> str | None              the host all of its traffic goes to (so --shard keeps it on one runner)
+  VERSION = "2"                             optional: raise it when the reader starts reading deeper; every source it
+                                            completed under an older version is due at once and read from the start
 
 Adapters are tried only when `detect` says the source is on that platform, so probing a source costs a few
 requests, not one per adapter. Add your own with `register(module)` (from a project's own code or a plugin).

@@ -1,5 +1,10 @@
 # Extending OpenCrawl
 
+**Start by looking.** `opencrawl probe <url> --browser --grep "agenda|minutes"` saves what the crawler sees at an
+address (the raw answer, links, forms with their fields, an API answer's shape) and what a browser sees (the rendered
+page and every request its scripts made, which is usually where a portal's API is). It goes through the same fetcher
+and locked-down browser as a crawl: a site that refuses is reported, never worked around.
+
 Everything that knows about a particular kind of website lives behind one of four extension points. A project can
 add its own without touching the core; the civic module is built the same way.
 
@@ -25,6 +30,9 @@ def crawl(fetcher, src, client, since, modified_since, ctx, limits):
 
 def shard_key(src) -> str | None:
     """The host all of this adapter's traffic goes to, so --shard keeps it on one runner; None = the source's own host."""
+
+VERSION = "1"   # optional: raise it when the reader starts reading deeper (more history, every page of a listing);
+                # every source it completed under an older version is then due at once and read from the start
 
 import sys
 from opencrawl.adapters import register

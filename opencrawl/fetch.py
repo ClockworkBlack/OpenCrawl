@@ -27,7 +27,7 @@ import requests
 
 from . import netguard, redact
 from .blocked import Blocked, BlockList, looks_blocked
-from .polite import ROBOTS_MAX_BYTES, RateLimiter, RobotsCache, TooLate, host_of, parse_retry_after
+from .polite import ROBOTS_MAX_BYTES, RateLimiter, RobotsCache, TooLate, decode_robots, host_of, parse_retry_after
 
 
 class OutOfTime(Exception):
@@ -123,6 +123,8 @@ class Fetcher:
         api_endpoints: list[str] | None = None,
         max_seconds: float = 300.0,
         max_redirects: int = 5,
+        host_retries: dict | None = None,
+        after_answer: list | None = None,
     ):
         self.user_agent = user_agent
         self.timeout = timeout
@@ -130,12 +132,16 @@ class Fetcher:
         self.max_seconds = max_seconds
         self.max_redirects = max_redirects
         self.max_retries = max_retries
+        # per-host retries after a 429/503 (host -> count): the Internet Archive blocks an address for an hour when it
+        # keeps asking after a 429, so web.archive.org gets none by default (its 429 goes back to the caller, which
+        # stops asking for the rest of the run)
+        self.host_retries = {k.lower(): int(v) for k, v in (host_retries or {}).items()}
         self._sleep = sleep
         self.session = session or requests.Session()
         self.session.headers.update({"User-Agent": user_agent, "Accept-Encoding": "gzip, deflate"})
         self.session.max_redirects = max_redirects
         self.set_pool(pool_maxsize)
-        self.limiter = RateLimiter(min_interval, sleep=sleep, host_intervals=host_intervals)
+        self.limiter = RateLimiter(min_interval, sleep=sleep, host_intervals=host_intervals, after_answer=after_answer)
         self.robots = RobotsCache(self._robots_get, user_agent)
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -149,6 +155,27 @@ class Fetcher:
         # modest rate) even though robots.txt, which is written for crawlers indexing pages, disallows the path.
         # Spacing, back-off and the block list still apply. Configured explicitly in settings (http.api_endpoints).
         self.api_endpoints = [e.lower().rstrip("/") for e in (api_endpoints or [])]
+
+    def retries_for(self, url: str) -> int:
+        """How many times a 429/503 from this URL's host is asked again (http.host_retries, else max_retries)."""
+        netloc = (urlsplit(url).hostname or "").lower()
+        for h, n in self.host_retries.items():
+            if netloc == h or netloc.endswith("." + h):
+                return n
+        return self.max_retries
+
+    def latency_kind(self, url: str, headers: dict | None = None) -> str:
+        """Which answers a response's time is compared with (polite.RateLimiter.record): documents with documents,
+        pages with pages, and each API endpoint with itself. One host's endpoints answer at very different speeds; compared
+        with each other, every normal answer of a slow endpoint looked like a strained server."""
+        path = urlsplit(url).path or "/"
+        if re.search(r"\.(?:pdf|docx?|xlsx?|pptx?|zip)$", path, re.I):
+            return "doc"
+        accept = str((headers or {}).get("Accept") or (headers or {}).get("accept") or "").lower()
+        if "json" in accept or "/api/" in path.lower() or self._is_api_endpoint(url):
+            tpl = re.sub(r"[A-Za-z]*\d[\w-]*", "#", path.rstrip("/"))     # ids and numbers: one endpoint, many records
+            return "api:" + "/".join(tpl.split("/")[:7])
+        return "page"
 
     def _is_api_endpoint(self, url: str) -> bool:
         u = re.sub(r"^https?://", "", url.lower())
@@ -212,7 +239,7 @@ class Fetcher:
             raise Blocked(host_of(url), blocked["reason"])
         if robots and not self._is_api_endpoint(url):
             if not self.robots.allowed(url):
-                raise Disallowed(redact.url(url))
+                raise Disallowed(f"{redact.url(url)} ({self.robots.why(url)})")
             delay = self.robots.crawl_delay(url)
             if delay and delay > MAX_CRAWL_DELAY:
                 raise Disallowed(f"{host_of(url)} asks for {delay:.0f}s between requests (Crawl-delay); "
@@ -291,11 +318,13 @@ class Fetcher:
         except TooLarge:
             return 200, ""          # an absurd robots.txt is treated as empty (allow), like an unparseable one
         self.limiter.record(url, r.status_code, elapsed)
-        reason = looks_blocked(r.status_code, body)
-        if reason:
+        reason = looks_blocked(r.status_code, body, url, r.headers)
+        if reason and "challenge" in reason:
+            # a bot-protection challenge in place of robots.txt: the site refuses the crawler (never worked around). A
+            # plain 401/403 on this one file is not a refusal (RFC 9309: no robots.txt to obey).
             self.blocklist.add(url, f"robots.txt: {reason}", self.source_id)
             raise Blocked(host_of(url), reason)
-        text = body[:ROBOTS_MAX_BYTES].decode("utf-8", errors="replace")
+        text = decode_robots(body)
         return r.status_code, text
 
     def allowed(self, url: str) -> bool:
@@ -356,13 +385,13 @@ class Fetcher:
                 self._backoff(min(60, 2 ** attempt * 5))
                 continue
             retry_after = parse_retry_after(r.headers.get("Retry-After"))
-            self.limiter.record(final, r.status_code, elapsed, retry_after)
+            self.limiter.record(final, r.status_code, elapsed, retry_after, kind=self.latency_kind(final, headers))
             hdrs = {k.lower(): v for k, v in r.headers.items()}
-            reason = looks_blocked(r.status_code, body)
+            reason = looks_blocked(r.status_code, body, final, hdrs)
             if reason:
                 self.blocklist.add(final, reason, self.source_id)
                 raise Blocked(host_of(final), reason)
-            if r.status_code in (429, 503) and attempt < self.max_retries:
+            if r.status_code in (429, 503) and attempt < min(self.max_retries, self.retries_for(final)):
                 self._backoff(min(600, retry_after or 2 ** attempt * 10))
                 continue
             if r.status_code == 304 and cached:
@@ -399,13 +428,13 @@ class Fetcher:
                 self._backoff(min(60, 2 ** attempt * 5))
                 continue
             retry_after = parse_retry_after(r.headers.get("Retry-After"))
-            self.limiter.record(final, r.status_code, elapsed, retry_after)
+            self.limiter.record(final, r.status_code, elapsed, retry_after, kind=self.latency_kind(final, headers))
             hdrs = {k.lower(): v for k, v in r.headers.items()}
-            reason = looks_blocked(r.status_code, body)
+            reason = looks_blocked(r.status_code, body, final, hdrs)
             if reason:
                 self.blocklist.add(final, reason, self.source_id)
                 raise Blocked(host_of(final), reason)
-            if r.status_code in (429, 503) and attempt < self.max_retries:
+            if r.status_code in (429, 503) and attempt < min(self.max_retries, self.retries_for(final)):
                 self._backoff(min(600, retry_after or 2 ** attempt * 10))
                 continue
             return FetchResult(final, r.status_code, hdrs, body, elapsed, requested_url=full)

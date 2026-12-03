@@ -57,9 +57,38 @@ class Progress:
             tmp.replace(self.path)
 
 
+# Reader upgrades: when a reader starts reading deeper (more history, every page of a listing), a source an older,
+# shallower reader marked done is due at once and read from the start, whatever its cadence; the version is stamped on
+# its progress when it completes. Adapters declare theirs as a module-level VERSION (opencrawl/adapters); other
+# endpoint readers (youtube:) are listed here.
+READER_VERSIONS: dict[str, str] = {}
+
+
+def reader_of(src: dict, hit: dict | None = None) -> str:
+    ep = ((hit or {}).get("chosen") or {}).get("endpoint") or src.get("endpoint") or ""
+    return ep.split(":", 1)[0] if ":" in ep and not ep.startswith(("http:", "https:")) else ""
+
+
+def reader_version(name: str) -> str | None:
+    if not name:
+        return None
+    from .adapters import ADAPTERS
+
+    mod = ADAPTERS.get(name)
+    v = getattr(mod, "VERSION", None) if mod else None
+    return str(v) if v is not None else READER_VERSIONS.get(name)
+
+
+def stale_reader(src: dict, p: dict, hit: dict | None = None) -> bool:
+    """The source was last completed by an older version of its reader."""
+    want = reader_version(reader_of(src, hit))
+    return bool(want) and bool(p.get("last_ok")) and p.get("reader") != want
+
+
 def due(sources: list[dict], progress: Progress, cadence_days: dict | None = None, now: dt.datetime | None = None,
-        force: bool = False) -> list[dict]:
-    """Sources that should run now, most overdue first."""
+        force: bool = False, cache=None) -> list[dict]:
+    """Sources that should run now, most overdue first. With the channel `cache`, a source last completed by an older
+    reader (READER_VERSIONS, an adapter's VERSION) is due at once."""
     cadence_days = {**TIER_CADENCE_DAYS, **(cadence_days or {})}
     now = now or _now()
     scored = []
@@ -67,6 +96,8 @@ def due(sources: list[dict], progress: Progress, cadence_days: dict | None = Non
         p = progress.get(s["id"])
         cad = dt.timedelta(days=float(cadence_days.get(s.get("tier", "b"), 7)))
         last_ok = dt.datetime.fromisoformat(p["last_ok"]) if p.get("last_ok") else None
+        if last_ok and stale_reader(s, p, cache.get(s["id"]) if cache else None):
+            last_ok = None                  # completed by an older, shallower reader: due now, from the start
         last_try = dt.datetime.fromisoformat(p["last_run"]) if p.get("last_run") else None
         if not force:
             if last_ok and now - last_ok < cad:
@@ -130,8 +161,15 @@ def run_sources(cfg: dict, sources: list[dict], fetcher: Fetcher, store: Store, 
         started = _now().isoformat(timespec="seconds")
         # Delta since the last *successful* run; None (full crawl) on the first run or with --full.
         # last_ok is stamped with this run's start, so records changed mid-crawl are caught next time.
-        modified_since = None if full else (progress.get(sid).get("last_ok") or None)
-        if full:
+        stalled_before = int(progress.get(sid).get("stalled") or 0)
+
+        def stalled(n_new: int) -> int:
+            """Runs in a row that ended part-way with nothing new (opencrawl coverage flags a source stuck at 3)."""
+            return 0 if n_new else stalled_before + 1
+
+        old_reader = stale_reader(src, progress.get(sid), cache.get(sid))
+        modified_since = None if (full or old_reader) else (progress.get(sid).get("last_ok") or None)
+        if full or old_reader:
             store.clear_cursors(sid)
         progress.update(sid, last_run=started, status="running")
         try:
@@ -173,19 +211,23 @@ def run_sources(cfg: dict, sources: list[dict], fetcher: Fetcher, store: Store, 
                 if stop.is_set() or time.monotonic() > deadline or not may_run(structured):
                     store.flush()
                     progress.update(sid, status=f"partial ({chosen['channel']} {mode}): {new} new / {total} seen",
-                                    new=new, seen=total, fetched=ctx.stats["fetched"], skipped=ctx.stats["skipped_fresh"])
+                                    new=new, seen=total, fetched=ctx.stats["fetched"], skipped=ctx.stats["skipped_fresh"],
+                                    stalled=stalled(new))
                     return sid, f"partial ({chosen['channel']} {mode}): {new} new / {total} seen"
             store.flush()
             if not modified_since:
                 store.clear_cursors(sid)  # backfill complete; later runs are deltas
+            rv = reader_version(reader_of(src, {"chosen": chosen}))
+            if progress.get(sid).get("stalled"):
+                progress.update(sid, stalled=0)
             progress.update(sid, status="ok", last_ok=started, channel=chosen["channel"], mode=mode, new=new, seen=total,
-                            fetched=ctx.stats["fetched"], skipped=ctx.stats["skipped_fresh"])
+                            fetched=ctx.stats["fetched"], skipped=ctx.stats["skipped_fresh"], **({"reader": rv} if rv else {}))
             return sid, f"{chosen['channel']} {mode}: {new} new / {total} seen ({ctx.stats['fetched']} fetched, " \
                         f"{ctx.stats['skipped_fresh']} skipped as unchanged)"
         except OutOfTime:
             store.flush()
             progress.update(sid, status=f"partial ({chosen['channel']} {mode}): {new} new / {total} seen (time budget)",
-                            new=new, seen=total)
+                            new=new, seen=total, stalled=stalled(new))
             return sid, f"partial ({chosen['channel']} {mode}): {new} new / {total} seen (time budget)"
         except Blocked as exc:
             store.flush()

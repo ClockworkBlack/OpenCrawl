@@ -63,7 +63,7 @@ def test_guides_derive_into_profiles(tmp_path):
         store.add(Record(sid, "guide", url, title=text.splitlines()[0], text=text, published="2026-09-15", channel="html", evidence="primary",
                          meta={"guide_name": name, "guide_kind": kind, "opened": True}))
     store.flush()
-    out = derive.run(store, only={"guides"}, context={"root": root, "cfg": {"electo": {"levels": []}}}, log=lambda *_: None)
+    out = derive.run(store, only={"guides"}, context={"root": root, "cfg": {}}, log=lambda *_: None)
     assert out["guides"]["derived"] == 3 + 1 + 2 + 1 + 2       # 3 endorsements (+1 candidate link), 2 ratings (+1 link), 2 answers
     conns = {(r["meta"]["type"], r["meta"]["party"]): r for r in store.read("subj:robin-ashby", "connection")}
     assert conns[("endorsement", "Mountain Chamber of Commerce")]["meta"]["basis"] == "endorser's own page"

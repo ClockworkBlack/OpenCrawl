@@ -25,6 +25,9 @@ so it follows a few rules by default. They protect the people in the data and th
 
 ## Erasure
 
+`opencrawl purge --sources` removes the sources listed in `config/purge.yaml` the same way (records overwritten, with
+the research mentions that cited them), for a source that should never have been read.
+
 `opencrawl purge --subject ID` removes everything held about one subject: their research records, quarantined
 claims, verified accounts and posts, research progress, links from screenshots and their files in the export bundle.
 Deleted rows are overwritten (SQLite `secure_delete`), the full-text index is optimized and the database vacuumed, so
@@ -39,6 +42,8 @@ imported list) too, or the next run researches them again; on GitHub, the next w
   exist only when you choose them: `COMMIT_STATE=true` commits small state files and received records to the
   repository, `PUBLIC_BUNDLE=true` publishes the export bundle.
 - In logs: subjects appear as short hashes in the workflow's logs (`OPENCRAWL_REDACT_LOGS=1`), and secrets never appear.
+  The run summary (`opencrawl summary`, added to the job summary) and the coverage report (`data/coverage.md`) carry
+  counts only: no subject is named in them.
 
 ## What the crawler tells the sites it visits
 

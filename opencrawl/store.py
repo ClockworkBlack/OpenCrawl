@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Iterator
 
+from .textfix import fix_text
+
 SCHEMA_VERSION = 1
 _ORDER = re.compile(r"^[a-z_]+( (asc|desc))?(, ?[a-z_]+( (asc|desc))?)*$", re.I)
 _COLS = re.compile(r"^(\*|[a-z_]+(, ?[a-z_]+)*)$", re.I)
@@ -60,6 +62,25 @@ ID_FIELDS = ("EventItemId", "VoteId", "MatterId", "EventId", "OfficeRecordId", "
 CONTENT_KEYED = {"connection", "ocr"}
 
 
+def norm_published(s):
+    """A record's date as ISO 8601: "2026-10-27" or "2026-10-27T15:05:21-05:00". Feeds and some sites write the form of
+    e-mail headers ("Tue, 27 Oct 2026 15:05:21 -0500"), which sorts before every ISO date in SQL and is cut to
+    "Tue, 27 Oc" by readers that take a date's first ten characters. A form neither ISO nor that is returned as it is."""
+    if not isinstance(s, str):
+        return s or None
+    s = s.strip()
+    if not s:
+        return None
+    if s[:4].isdigit():
+        return s
+    try:
+        from email.utils import parsedate_to_datetime
+        d = parsedate_to_datetime(s)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return s
+    return d.isoformat() if d else s
+
+
 @dataclass
 class Record:
     source_id: str
@@ -76,6 +97,11 @@ class Record:
     target: str = ""     # id of the target (organization, place, campaign...) these records belong to; "" = none
     evidence: str = ""       # primary | reported | unverified | lead
     key: str = ""            # natural key; computed when empty
+
+    def __post_init__(self):
+        # one date form and text as people read it, whichever source made the record (opencrawl/textfix.py)
+        self.published = norm_published(self.published)
+        self.title, self.text, self.markdown = fix_text(self.title), fix_text(self.text), fix_text(self.markdown)
 
     @property
     def content_hash(self) -> str:
@@ -179,6 +205,12 @@ def _row_to_dict(row: sqlite3.Row) -> dict:
     d.pop("rid", None)
     d.pop("thash", None)
     d["meta"] = json.loads(d.get("meta") or "{}")
+    # rows stored by OpenCrawl 1.0 are read the way new records are written (Record.__post_init__)
+    if d.get("published"):
+        d["published"] = norm_published(d["published"])
+    for k in ("title", "text", "markdown"):
+        if d.get(k):
+            d[k] = fix_text(d[k])
     return d
 
 
@@ -496,6 +528,27 @@ class Store:
             finally:
                 self.db.execute("PRAGMA secure_delete=FAST")
         return n
+
+    def purge_source(self, source_id: str, channel: str | None = None) -> dict:
+        """Remove a source for cause (config/purge.yaml): its records (overwritten, see erase), the research mentions
+        that cited them, its cursors and its frontier rows. With `channel`, only the records that came through that
+        channel go (with the mentions citing them and the source's cursors): a site that once read a portal another
+        source owns keeps its own pages."""
+        cite = "source_id LIKE 'subj:%' AND json_extract(meta, '$.source')=?"
+        if channel:
+            out = {"citing_mentions": self.erase(cite + " AND url IN (SELECT url FROM records WHERE source_id=? AND channel=?)",
+                                                 (source_id, source_id, channel))}
+            out["records"] = self.erase("source_id=? AND channel=?", (source_id, channel))
+            if out["records"]:
+                self.clear_cursors(source_id)
+            return out
+        out = {"records": self.erase("source_id=?", (source_id,)), "citing_mentions": self.erase(cite, (source_id,))}
+        self.clear_cursors(source_id)
+        with self._lock:
+            self._begin()
+            self.db.execute("DELETE FROM urls WHERE source_id=?", (source_id,))
+            self._maybe_commit(force=True)
+        return out
 
     def erase_urls(self, where: str, params: tuple = ()) -> int:
         with self._lock:

@@ -43,9 +43,10 @@ def _find_root() -> Path:
 ROOT = _find_root()
 
 DEFAULTS: dict = {
-    "http": {"user_agent": "OpenCrawl/1.0 (+https://github.com/your-org/your-repo)", "min_interval_seconds": 3,
+    "http": {"user_agent": "OpenCrawl/1.1 (+https://github.com/your-org/your-repo)", "min_interval_seconds": 3,
              "timeout_seconds": 30, "max_bytes": 25_000_000, "max_response_seconds": 300, "max_redirects": 5,
-             "blocked_ttl_days": 7, "host_intervals": {}, "api_endpoints": [], "contact": "",
+             "blocked_ttl_days": 7, "host_intervals": {"web.archive.org": 4}, "host_retries": {"web.archive.org": 0},
+             "after_answer": [], "api_endpoints": [], "contact": "",
              "allow_private_networks": True, "block_metadata": True, "allow_hosts": []},
     "schedule": {"timezone": "UTC", "api_anytime": True, "windows": []},
     "cadence_days": {"a": 1, "b": 7, "c": 30},
@@ -59,6 +60,9 @@ DEFAULTS: dict = {
     "subjects": {},
     "derivers": None,       # None = the built-in civic derivers; [] = none; or a list of module paths
     "openrecords": {"enabled": False},
+    # the Internet Archive's existing copies, for sources that refuse the crawler (`opencrawl archive refused`)
+    "archive": {"refused_sources": True, "max_sources": 10, "pages_per_source": 40, "recent_days": 730,
+                "recheck_days": 30},
     "privacy": {"retention_days": None, "public_figures_only": False, "export_quarantine": False,
                 "export_screenshot_text": True},
     "data_dir": "data",
@@ -111,6 +115,8 @@ def make_fetcher(cfg: dict):
         blocked_ttl_days=int(http.get("blocked_ttl_days", 7)),
         host_intervals=http.get("host_intervals") or {},
         api_endpoints=http.get("api_endpoints") or [],
+        host_retries=http.get("host_retries") or {},
+        after_answer=http.get("after_answer") or [],
     )
 
 

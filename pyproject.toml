@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opencrawl"
-version = "1.0.0"
+version = "1.1.0"
 description = "A polite, resumable crawler for any list of websites, organizations or causes, with optional civic (government) and subject-research modules"
 readme = "README.md"
 license = {text = "MIT"}

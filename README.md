@@ -9,6 +9,12 @@ their records live, picks the cheapest channel for each (API, RSS, sitemap, HTML
 inside a time budget, keeps everything in one SQLite database with full-text search, and exports a JSON bundle
 that a website or a spreadsheet can take as it is. It runs on your laptop or on a GitHub Actions schedule.
 
+**New in 1.1** ([`CHANGELOG.md`](CHANGELOG.md)): sources that refuse the crawler are read from the Internet Archive's
+existing copies (`opencrawl archive refused`); robots.txt is read exactly as RFC 9309 says; `opencrawl probe`,
+`opencrawl summary` and `opencrawl coverage`; sources removed for cause (`config/purge.yaml`); reader upgrades that
+re-read what an older adapter skimmed; every record's text cleaned of HTML entities and mis-decoded characters.
+Documentation: [`docs/`](docs/index.md).
+
 Crawl anything you want: public websites, a site running on your own machine (`http://localhost:8000`), an intranet
 or a site hosted on a private cloud network. It is built to be safe to point at the open web and to handle
 information about people with care: see **Security** and **Privacy** below, [`SECURITY.md`](SECURITY.md) and
@@ -24,15 +30,21 @@ information about people with care: see **Security** and **Privacy** below, [`SE
 | **Database** (`data/crawl.db`) | SQLite (WAL) with full-text search. Upserts by natural key: a changed page updates its row (version+1) instead of piling up copies. Holds the URL frontier and resume cursors. |
 | **Channel pick** | Per source: probe the official API, WordPress API, feeds, sitemap, HTML, browser; use the fastest working structured one. Probing fingerprints the platform first, so it costs 2–4 requests instead of a dozen blind guesses. |
 | **Incremental crawling** | Re-runs ask APIs for changes only, skip feed and sitemap entries older than the last run, never re-download a document (PDFs don't change), and revisit deep pages weekly. |
+| **Reader upgrades** | An adapter that starts reading deeper declares a higher `VERSION`; every source it completed under the older version is due at once and read from the start, whatever its cadence. |
 | **Scheduler** (`opencrawl run`) | Tiered cadence (tier a daily, b weekly, c monthly by default), most-overdue first, several hosts in parallel, inside a time budget. Page crawling only inside off-peak windows; APIs and feeds any time. |
 | **Parallel runs** (`--shard i/N`, `delta`, `merge`) | Sources split across runners by host, so each site is only ever hit from one place. Each runner ships a small delta; `merge` applies them (newest wins, idempotent). |
-| **Politeness** | robots.txt (incl. Crawl-delay), per-host spacing, back-off on 429/503/slow responses, Retry-After, conditional GETs, an honest User-Agent. |
-| **Blocked sites** (`opencrawl blocked`, `opencrawl tasks`) | A host answering with a bot-protection challenge is left alone for a week; its sources re-route where possible; the rest becomes a manual task list. The crawler never tries to defeat bot protection. |
+| **Politeness** | robots.txt read exactly as RFC 9309 says (longest rule wins, wildcards and `$`, our own group by product token; a 4xx robots.txt means no rules, a 5xx or dropped connection a short hold, then asked again), Crawl-delay, per-host spacing with per-host floors and retry counts (`http.host_intervals`, `http.host_retries`), back-off on 429/503 and on slow responses compared like with like (pages with pages, documents with documents, each API endpoint with itself), Retry-After, conditional GETs, an honest User-Agent. |
+| **Blocked sites** (`opencrawl blocked`, `opencrawl tasks`) | A host answering with a bot-protection challenge (Cloudflare, Imperva, Akamai, DataDome...) is left alone for a week; its sources re-route where possible; the rest becomes a manual task list. The crawler never tries to defeat bot protection. |
+| **Internet Archive copies** (`opencrawl archive refused`) | A public source that refuses the crawler (a 403, a challenge, a robots.txt refusal) is read from the copies the Internet Archive **already holds**: its newest captures within two years, agendas and minutes first, at the Archive's pace (one request every 4 s, stopped for the run at the first 429). Never Save Page Now, never a login or paywall, never a challenge solved. Records link the archived copy with the original address and capture day. See [`docs/archive.md`](docs/archive.md). |
+| **Purge** (`config/purge.yaml`, `opencrawl purge --sources`) | Sources removed for cause, with the reason: their records (overwritten), the research mentions that cited them, their cursors and frontier rows. Optionally one channel only. |
 | **Derive** (`opencrawl derive`) | Parses what was crawled into structured records, incrementally, through pluggable derivers (`settings.yaml derivers:`). Built in: election results and qualifying lists, minutes → motions and named votes, ballot questions, press releases → appointments, voter guides → endorsements and ratings. |
 | **Transcripts** (`opencrawl transcripts`) | Meeting or event video pages → captions/transcripts (Granicus viewer, VTT/SRT, YouTube Data API; optional local Whisper). Mentions carry a time code. |
 | **Screenshot inbox** (`opencrawl screens`) | Drop screenshots in `imports/screens/` (from a phone via github.com upload). Each is read and filed: duplicates skipped, phone status bars removed, dark mode handled, long scrolls merged, platform/handle/dates/URLs picked out, targets and subjects matched. `screens capture URL` screenshots allowed pages (never sites that refuse crawlers). |
 | **Screenshot → text** (`opencrawl ocr`) | Screenshots, scans and PDFs to Markdown with structure-aware headings, confidence scores and lines to double-check. |
+| **Text cleanup** | Every record's title and text pass through one repair: HTML entities decoded (never into markup), UTF-8 mis-read as Windows-1252 put back ("Ã©" → "é"), soft hyphens and zero-width characters dropped; e-mail-style dates become ISO 8601. Contacts read from pages are checked (`opencrawl/personname.py`): placeholders and link leftovers are dropped. |
 | **Export** (`opencrawl export`) | `dist/bundle/`: targets, per-target records, subjects, research packets, profiles, connections, verified posts, blocked hosts, manifest, schema. Stable ids for upserts. |
+| **Run reports** (`opencrawl summary`, `opencrawl coverage`) | One Markdown page per run (outcomes, sources that need a person, research yield, archive reads, backfill, blocked hosts, database growth) for a job summary; and *is the data filling?*: counts by kind and target compared with the last run, flagging what shrank, targets with nothing and sources stuck. Counts only, no subject named. |
+| **Probe** (`opencrawl probe URL...`) | Look at a site the way the crawler would, to build or fix an adapter: the raw answer, every link and form, an API answer's shape, where a pattern occurs; with `--browser`, the rendered page and the requests its scripts made. Refusals are reported, never worked around. |
 | **Security and privacy** (`opencrawl doctor`, `purge`, `cache`, `vault`) | A settings check, erasure and retention, the page cache, and encrypted files for data that leaves the machine. |
 
 ### Civic module (optional)
@@ -95,8 +107,12 @@ opencrawl run --max-minutes 30                # crawl what is due
 opencrawl derive --max-minutes 10             # structured records from pages and documents
 opencrawl subjects research --max-minutes 20  # if you listed subjects
 opencrawl search "short-term rental" --target example-city
+opencrawl archive refused --max-minutes 10    # refused sources, from the Internet Archive's existing copies
 opencrawl export                              # dist/bundle/
-opencrawl status                              # coverage, crawl progress, database size
+opencrawl status                              # discovery, crawl progress, database size
+opencrawl summary                             # this run in one Markdown page
+opencrawl coverage                            # is the data filling? (data/coverage.md)
+opencrawl probe https://example.org/meetings  # building an adapter? see what the crawler sees
 ```
 
 ### Local, intranet and cloud-hosted sites
@@ -135,6 +151,7 @@ GitHub Actions workflow uses it.
 | `config/topics.yaml`, `config/issues.yaml` | Regex topic tags for records, and issue tags for subjects' positions. |
 | `config/finance.yaml`, `config/organizations.yaml` | Campaign-finance sources and hand notes on organizations. |
 | `config/jurisdictions.yaml`, `school_districts.yaml`, `press.yaml`, `guides.yaml` | Civic registry, official newsrooms and voter-guide organizations (see the example project). |
+| `config/purge.yaml` | Sources removed for cause, with the reason and date (`opencrawl purge --sources`). |
 | `config/backfill.json` | The daytime backfill switch and limits for GitHub Actions. |
 
 Ids (targets, subjects) are lower-case letters, digits, `.`, `_` and `-`: they name files in the export.
@@ -154,7 +171,11 @@ claims and videos; `data/openrecords/requests.json` the records-request tracker.
   corroboration trail.
 - The crawler never collects photos of people.
 - robots.txt is honored everywhere except the handful of documented public APIs listed under `http.api_endpoints`
-  (Wikidata, Wikipedia, FEC, ProPublica, OpenCorporates), whose operators invite programmatic use.
+  (Wikidata, Wikipedia, FEC, ProPublica, OpenCorporates, the Internet Archive's capture index), whose operators invite
+  programmatic use.
+- A public page that refuses the crawler is read only from copies the Internet Archive already holds; the Archive is
+  never asked to save a page (no Save Page Now), and a login or paywall (401, 402) is never read through an archive.
+  Such records link the archived copy (`url`), with `meta.original` the page's address and `meta.captured` the day.
 
 ## Security
 
@@ -221,10 +242,14 @@ export bundle unencrypted for a site to read. Nothing in the workflow is specifi
 like the CLI does. `.github/workflows/ci.yml` runs the tests on every push; Dependabot keeps the pinned actions and
 packages current.
 
+Each run also purges the sources listed in `config/purge.yaml`, reads up to 10 refused sources from the Internet
+Archive's existing copies (`ARCHIVE_MINUTES`, 0 switches it off), writes `data/coverage.md` and puts a one-page run
+summary in the job's summary (counts only: no subject is named).
+
 Private repositories have a monthly Actions allowance (about 2,000 Linux minutes on GitHub Free, 3,000 on Pro, billed
 per minute past that; public repositories are free). Every step has a time cap rather than a fixed cost. Raise
 throughput with repository variables `CRAWL_SHARDS`, `CRAWL_MINUTES`, `SEED_MINUTES`, `RESEARCH_MINUTES`,
-`DERIVE_MINUTES`, `TRANSCRIPT_MINUTES`, `SPONSOR_MINUTES`, `FINANCE_MINUTES`, or use a self-hosted runner (no minute
+`DERIVE_MINUTES`, `TRANSCRIPT_MINUTES`, `SPONSOR_MINUTES`, `FINANCE_MINUTES`, `ARCHIVE_MINUTES`, or use a self-hosted runner (no minute
 cost). The **daytime backfill** (`config/backfill.json`) chains back-to-back runs while subject profiles are still
 filling and switches itself off; `month_minutes_cap` is its own ceiling.
 
@@ -287,14 +312,17 @@ Nothing is sent until all of `enabled`, `requester` and the mailbox secrets are 
   confirm the system's search URL in `config/finance.yaml` after `opencrawl finance probe`.
 - **Organizations**: registries say what a PAC or nonprofit is; add websites and hand notes in
   `config/organizations.yaml` for the rest.
+- **Refused sites**: `opencrawl archive refused` reads what the Internet Archive already holds; for anything newer,
+  ask the site's operator to allow the crawler's User-Agent, or use a public records request.
 - **Leads**, **quarantined claims** and **donor-matter patterns**: open the records and confirm before citing.
 - **Transcript lines**: speaker labels are what the transcript says; items are marked `needs_review`.
 
 ## Extending
 
-- **A new structured system**: a module in `opencrawl/adapters/` with `NAME`, `detect`, `probe`, `crawl`, `shard_key`,
-  registered with `register()`; a `PORTAL_PATTERNS` entry so seed recognizes its links; a `PORTAL_SOURCES` entry so
-  targets expand into it. See `docs/extending.md`.
+- **A new structured system**: start with `opencrawl probe <url> --browser` to see the API its pages call; then a
+  module in `opencrawl/adapters/` with `NAME`, `detect`, `probe`, `crawl`, `shard_key` (and `VERSION`, raised when it
+  starts reading deeper), registered with `register()`; a `PORTAL_PATTERNS` entry so seed recognizes its links; a
+  `PORTAL_SOURCES` entry so targets expand into it. See `docs/extending.md`.
 - **A new deriver**: a module that calls `derive.register(Deriver(name, where, fn))`, listed in `settings.yaml derivers:`.
 - **Another state or country**: start from `opencrawl init --example colorado-civic`, rebuild `jurisdictions.yaml` from
   your own lists with the example's `scripts/build_registry.py` (in `opencrawl/examples/colorado-civic/`), set
@@ -307,6 +335,8 @@ pip install -r requirements.txt -r requirements-dev.txt
 pytest -q                        # offline: local servers, synthetic data, generated screenshots and PDFs
 python scripts/redos_audit.py    # regular expressions against catastrophic backtracking
 ```
+
+The suite needs no network and no keys; the OCR tests need the `tesseract` program and `pytesseract`.
 
 ## License
 

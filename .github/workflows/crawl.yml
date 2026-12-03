@@ -15,7 +15,8 @@ name: crawl
 #
 # Optional variables:
 #   CRAWL_SHARDS (2), CRAWL_MINUTES (18), SEED_MINUTES (20), RESEARCH_NIGHTLY_MINUTES (13), RESEARCH_MINUTES (90),
-#   DERIVE_MINUTES (5), TRANSCRIPT_MINUTES (4), SPONSOR_MINUTES (3), FINANCE_MINUTES (15), YOUTUBE_MINUTES (10)
+#   DERIVE_MINUTES (5), TRANSCRIPT_MINUTES (4), SPONSOR_MINUTES (3), FINANCE_MINUTES (15), YOUTUBE_MINUTES (10),
+#   ARCHIVE_MINUTES (10: refused sources read from the Internet Archive's existing copies; 0 = off)
 #   COMMIT_STATE = true    also commit small state files, the records-request tracker and received records to the
 #                          repository (plain text: on a public repository they become public)
 #   PUBLIC_BUNDLE = true   also publish the export bundle unencrypted (bundle.tar.gz) for a site to read
@@ -66,7 +67,7 @@ env:
   WEEKLY_CRON: "37 8 * * 6"
   BACKFILL_CRON: "13 13 * * *"
   DATA_TAG: crawl-data
-  OPENCRAWL_USER_AGENT: "OpenCrawl/1.0 (+https://github.com/${{ github.repository }})"
+  OPENCRAWL_USER_AGENT: "OpenCrawl/1.1 (+https://github.com/${{ github.repository }})"
   OPENCRAWL_BROWSER_CHANNEL: chrome      # the runner's Google Chrome: no browser download per run
   OPENCRAWL_REDACT_LOGS: "1"             # workflow logs of a public repository are public: no subject ids in them
   PYTHONPATH: ${{ github.workspace }}
@@ -99,6 +100,7 @@ jobs:
       transcript_minutes: ${{ steps.plan.outputs.transcript_minutes }}
       sponsor_minutes: ${{ steps.plan.outputs.sponsor_minutes }}
       youtube_minutes: ${{ steps.plan.outputs.youtube_minutes }}
+      archive_minutes: ${{ steps.plan.outputs.archive_minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with: {persist-credentials: false}
@@ -133,6 +135,7 @@ jobs:
           TRANSCRIPT_MINUTES: ${{ vars.TRANSCRIPT_MINUTES }}
           SPONSOR_MINUTES: ${{ vars.SPONSOR_MINUTES }}
           YOUTUBE_MINUTES: ${{ vars.YOUTUBE_MINUTES }}
+          ARCHIVE_MINUTES: ${{ vars.ARCHIVE_MINUTES }}
         run: python scripts/ci_plan.py
       - name: Check settings (doctor)
         run: python -m opencrawl doctor --ci
@@ -258,6 +261,14 @@ jobs:
           for f in .ci-in/shards/*.ocv; do d=".ci-in/shards/$(basename "$f" .ocv)"; bash scripts/ci_data.sh open "$f" "$d"; done
           DELTAS=(.ci-in/shards/*/out/deltas/*.db); STATES=(.ci-in/shards/*/out/state)
           if [ ${#DELTAS[@]} -gt 0 ]; then python -m opencrawl merge "${DELTAS[@]}" --state "${STATES[@]}"; fi
+      - name: Purge sources removed for cause; refused sources from the Internet Archive's copies
+        env:
+          ARCHIVE_MINUTES: ${{ needs.prepare.outputs.archive_minutes }}
+        run: |
+          T=$(python -c "import secrets;print(secrets.token_hex(16))"); echo "::stop-commands::$T"
+          python -m opencrawl purge --sources || true
+          if [ "${ARCHIVE_MINUTES:-0}" -gt 0 ]; then python -m opencrawl archive refused --max-minutes "$ARCHIVE_MINUTES" || true; fi
+          echo "::$T::"
       - name: Derive, transcripts, sponsors, YouTube channels
         env:
           DERIVE_MINUTES: ${{ needs.prepare.outputs.derive_minutes }}
@@ -319,7 +330,17 @@ jobs:
           python -m opencrawl purge --expired || true
           python -m opencrawl tasks
           python -m opencrawl status
+          python -m opencrawl coverage || true
           python -m opencrawl export --out dist/bundle
+          echo "::$T::"
+      - name: Run summary
+        if: always()
+        env:
+          STARTED: ${{ needs.prepare.outputs.started }}
+        run: |
+          T=$(python -c "import secrets;print(secrets.token_hex(16))"); echo "::stop-commands::$T"
+          python -m opencrawl summary --since "$STARTED" --out .ci-summary.md > /dev/null || true
+          [ -f .ci-summary.md ] && cat .ci-summary.md >> "$GITHUB_STEP_SUMMARY" || true
           echo "::$T::"
       - id: backfill
         name: Backfill bookkeeping (this run's minutes; dispatch the next daytime run?)

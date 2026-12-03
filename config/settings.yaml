@@ -5,7 +5,7 @@
 http:
   # Identify honestly. Point to your repository so site admins can see what this is and reach you.
   # Wikimedia and others require a descriptive User-Agent for automated clients.
-  user_agent: "OpenCrawl/1.0 (+https://github.com/your-org/your-repo)"
+  user_agent: "OpenCrawl/1.1 (+https://github.com/your-org/your-repo)"
   contact: ""                  # optional, added to the User-Agent: a project or role address, never a personal one
                                # (OPENCRAWL_CONTACT also works). Nothing is added unless you set it.
   min_interval_seconds: 3      # per host; robots.txt Crawl-delay wins if larger
@@ -17,6 +17,10 @@ http:
     news.google.com: 3
     en.wikipedia.org: 1
     query.wikidata.org: 2
+    web.archive.org: 4         # the Internet Archive: about 15 requests a minute (its capture index allows ~24)
+  host_retries:                # retries after a 429/503 per host (default: 3). The Internet Archive blocks an address
+    web.archive.org: 0         # for an hour when it keeps asking after a 429, so it gets none: the run stops asking
+  after_answer: []             # hosts whose spacing counts from the end of the previous answer (slow search APIs)
   # Public APIs whose operators invite programmatic use with an identifying User-Agent. robots.txt (written
   # for crawlers indexing pages) isn't applied to exactly these endpoints; spacing, back-off and the block list
   # still are. Nothing else bypasses robots.txt.
@@ -27,6 +31,7 @@ http:
     - api.open.fec.gov/v1
     - projects.propublica.org/nonprofits/api
     - api.opencorporates.com
+    - web.archive.org/cdx/search/cdx   # the Internet Archive's capture index (a documented public API)
   timeout_seconds: 30          # per connection attempt and per read
   max_response_seconds: 300    # a response still arriving after this long is abandoned
   max_bytes: 25000000          # bigger responses are abandoned
@@ -129,6 +134,17 @@ openrecords:
   follow_up_after_business_days: 5
   trusted_reply_domains: []    # besides the domain each request went to: a records portal a government replies from
                                # (e.g. its GovQA or NextRequest address). Other senders' replies are kept for review.
+
+# Sources that refuse the crawler (a 403, a bot-protection challenge, a robots.txt refusal) are read from the copies
+# the Internet Archive already holds (`opencrawl archive refused`): never Save Page Now, never a challenge solved, never
+# a login or a paywall (401/402 stay closed). One request every 4 s (http.host_intervals); the first 429 or refusal
+# switches the archive off for the rest of the run.
+archive:
+  refused_sources: true        # false: never read refused sources from the archive
+  max_sources: 10              # refused sources read per run
+  pages_per_source: 40         # newest captures per source (agendas, minutes and council pages first)
+  recent_days: 730             # only captures this recent
+  recheck_days: 30             # a source is read from the archive again after this long
 
 # Privacy. Subject research and screenshots hold information about people: keep only what's useful.
 privacy:

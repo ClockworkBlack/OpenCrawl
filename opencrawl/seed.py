@@ -279,7 +279,10 @@ def find_records_contact(fetcher: Fetcher, home_html: str, home_url: str) -> dic
         mails = [m.group(0).rstrip(".") for m in EMAIL_RX.finditer(page)]
         mails += [a["href"][7:].split("?")[0] for a in extract.soup_of(page).find_all("a", href=True)
                   if a["href"].lower().startswith("mailto:")]
-        mails = [m for m in dict.fromkeys(x.strip().lower() for x in mails) if _official_email(m, home_url)]
+        # a link's leftovers ("%20", "//", an escaped "\u003e") taken off; placeholders (test@test.gov) dropped
+        from .personname import clean_emails
+
+        mails = [m for m in clean_emails(mails) if _official_email(m, home_url)]
         records_first = sorted(mails, key=lambda m: (not re.search(r"record|foia|ora|clerk", m), len(m)))
         portal = RECORDS_PORTALS.search(page)
         if records_first or portal:
